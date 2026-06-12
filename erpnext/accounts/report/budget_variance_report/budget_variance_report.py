@@ -75,6 +75,7 @@ def build_budget_map(budget_records, filters):
 	Structure: {dimension_name: {account_name: {fiscal_year: {month_name: {"budget": amount, "actual": amount}}}}}
 	"""
 	budget_map = {}
+	affected_budgets = []
 
 	for budget in budget_records:
 		actual_amt = get_actual_transactions(budget.dimension, filters)
@@ -85,6 +86,9 @@ def build_budget_map(budget_records, filters):
 
 		for row in budget_distributions:
 			months = get_months_in_range(row.start_date, row.end_date)
+			if not months:
+				affected_budgets.append(budget.name)
+				continue
 			monthly_budget = flt(row.amount) / len(months)
 
 			for month_date in months:
@@ -107,6 +111,15 @@ def build_budget_map(budget_records, filters):
 						budget_map[budget.dimension][budget.account][fiscal_year][month]["actual"] += flt(
 							ad.debit
 						) - flt(ad.credit)
+
+	if affected_budgets:
+		frappe.msgprint(
+			_("Budget(s) with incomplete distribution data: {}").format(
+				", ".join(set(affected_budgets))
+			),
+			title=_("Incomplete Budget Distribution"),
+			indicator="orange",
+		)
 
 	return budget_map
 
@@ -171,6 +184,8 @@ def get_budget_distributions(budget):
 
 def get_months_in_range(start_date, end_date):
 	months = []
+	if not start_date or not end_date:
+		return months
 	current = start_date
 
 	while current <= end_date:
@@ -366,101 +381,3 @@ def get_fiscal_years(filters):
 	return fiscal_year
 
 
-def get_cost_center_with_children(cost_centers):
-	"""Expand each cost center to include itself and all its descendants."""
-	cc = frappe.qb.DocType("Cost Center")
-	all_cost_centers = set()
-	for cost_center in cost_centers:
-		result = frappe.db.get_value("Cost Center", cost_center, ["lft", "rgt"])
-		if not result:
-			continue
-		lft, rgt = result
-		children = (
-			frappe.qb.from_(cc).select(cc.name).where((cc.lft >= lft) & (cc.rgt <= rgt)).run(pluck="name")
-		)
-		all_cost_centers.update(children)
-	return list(all_cost_centers)
-
-
-def get_budget_dimensions(filters):
-	budget_against = filters.get("budget_against")
-	dimension = frappe.qb.DocType(budget_against)
-
-	if budget_against in ["Cost Center", "Project"]:
-		query = (
-			frappe.qb.from_(dimension)
-			.select(dimension.name)
-			.where(dimension.company == filters.get("company"))
-		)
-		if budget_against == "Cost Center":
-			query = query.orderby(dimension.lft)
-		return query.run(pluck="name")
-	else:
-		return frappe.qb.from_(dimension).select(dimension.name).run(pluck="name")
-
-
-def validate_budget_dimensions(filters):
-	dimensions = [d.get("document_type") for d in get_dimensions(with_cost_center_and_project=True)[0]]
-	if filters.get("budget_against") and filters.get("budget_against") not in dimensions:
-		frappe.throw(
-			title=_("Invalid Accounting Dimension"),
-			msg=_("{0} is not a valid Accounting Dimension.").format(
-				frappe.bold(filters.get("budget_against"))
-			),
-		)
-
-
-def build_comparison_chart_data(filters, columns, data):
-	if not data:
-		return None
-
-	budget_fields = []
-	actual_fields = []
-
-	for col in columns:
-		fieldname = col.get("fieldname")
-		if not fieldname:
-			continue
-
-		if fieldname.startswith("budget_"):
-			budget_fields.append(fieldname)
-		elif fieldname.startswith("actual_"):
-			actual_fields.append(fieldname)
-
-	if not budget_fields or not actual_fields:
-		return None
-
-	labels = [
-		col["label"].replace("Budget", "").strip()
-		for col in columns
-		if col.get("fieldname", "").startswith("budget_")
-	]
-
-	budget_values = [0] * len(budget_fields)
-	actual_values = [0] * len(actual_fields)
-
-	for row in data:
-		for i, field in enumerate(budget_fields):
-			budget_values[i] += flt(row.get(field))
-
-		for i, field in enumerate(actual_fields):
-			actual_values[i] += flt(row.get(field))
-
-	return {
-		"data": {
-			"labels": labels,
-			"datasets": [
-				{
-					"name": _("Budget"),
-					"chartType": "bar",
-					"values": budget_values,
-				},
-				{
-					"name": _("Actual Expense"),
-					"chartType": "bar",
-					"values": actual_values,
-				},
-			],
-		},
-		"type": "bar",
-	}
